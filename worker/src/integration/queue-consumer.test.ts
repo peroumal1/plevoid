@@ -46,12 +46,12 @@ async function insertTrack(url = 'https://open.spotify.com/track/test'): Promise
   return trackId
 }
 
-function makeBatch(trackId: string, url: string) {
+function makeBatch(trackId: string, url: string, attempts = 1) {
   const ack = vi.fn()
   const retry = vi.fn()
   const batch = {
     queue: 'plevoid-odesli-queue',
-    messages: [{ id: 'msg-1', timestamp: new Date(), body: { trackId, url }, attempts: 1, ack, retry }],
+    messages: [{ id: 'msg-1', timestamp: new Date(), body: { trackId, url }, attempts, ack, retry }],
     ackAll: vi.fn(),
     retryAll: vi.fn(),
   }
@@ -59,6 +59,7 @@ function makeBatch(trackId: string, url: string) {
 }
 
 async function runConsumer(batch: ReturnType<typeof makeBatch>['batch']) {
+  vi.useRealTimers() // may still be faked by a previous run in the same test
   const realSetTimeout = setTimeout
   vi.useFakeTimers()
   let done = false
@@ -93,27 +94,26 @@ describe("queue consumer", () => {
     expect((await getOdesliData(trackId)).entityUniqueId).toBe('spotify_song:test')
   })
 
-  it("acks and stores _notFound on 404", async () => {
+  const NOT_FOUND_PAGE = { ok: true, status: 200, text: async () => '<script id="__NEXT_DATA__" type="application/json">{"page":"/not-found","props":{"pageProps":{}}}</script>' }
+
+  it.each([
+    ['404', { ok: false, status: 404 }],
+    ['403', { ok: false, status: 403 }],
+    ['not-found page', NOT_FOUND_PAGE],
+  ])("on %s: retries later, then stores _notFound on the third attempt", async (_name, response) => {
     const trackId = await insertTrack()
-    const { batch, ack, retry } = makeBatch(trackId, 'https://open.spotify.com/track/test')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
 
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false, status: 404 }))
+    for (const attempts of [1, 2]) {
+      const { batch, ack, retry } = makeBatch(trackId, 'https://open.spotify.com/track/test', attempts)
+      await runConsumer(batch)
+      expect(retry).toHaveBeenCalledWith({ delaySeconds: 600 })
+      expect(ack).not.toHaveBeenCalled()
+      expect(await getOdesliData(trackId)).toBeNull()
+    }
 
+    const { batch, ack, retry } = makeBatch(trackId, 'https://open.spotify.com/track/test', 3)
     await runConsumer(batch)
-
-    expect(ack).toHaveBeenCalledOnce()
-    expect(retry).not.toHaveBeenCalled()
-    expect((await getOdesliData(trackId))._notFound).toBe(true)
-  })
-
-  it("stores _notFound and acks on non-retryable 4xx (e.g. 400)", async () => {
-    const trackId = await insertTrack()
-    const { batch, ack, retry } = makeBatch(trackId, 'https://open.spotify.com/track/test')
-
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false, status: 400 }))
-
-    await runConsumer(batch)
-
     expect(ack).toHaveBeenCalledOnce()
     expect(retry).not.toHaveBeenCalled()
     expect((await getOdesliData(trackId))._notFound).toBe(true)

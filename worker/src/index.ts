@@ -11,6 +11,11 @@ import { updateTrackOdesli, deleteOldPlaylists, getPlaylist, getTrackCount, need
 import { enqueueTracks } from './lib/track-actions'
 import pkg from '../package.json'
 
+// song.link can wrongly answer 4xx or "not found" for a while (e.g. temporary blocking), so
+// a failure is only recorded as final after several attempts spread over time.
+const NOT_FOUND_ATTEMPTS = 3
+const NOT_FOUND_RETRY_DELAY_SECONDS = 10 * 60
+
 const app = new Hono<{ Bindings: Bindings }>()
 
 app.use('*', cors())
@@ -91,20 +96,33 @@ export default {
       const { trackId, url } = msg.body
       // Deleted or already resolved (duplicate from the cron): skip without spending a 7s slot
       if (!(await needsResolution(env.plevoid_db, trackId))) { msg.ack(); continue }
+      const retryOrMarkNotFound = async (reason: string) => {
+        console.warn(`song.link failed (${reason}), attempt ${msg.attempts}: ${url}`)
+        if (msg.attempts < NOT_FOUND_ATTEMPTS) {
+          msg.retry({ delaySeconds: NOT_FOUND_RETRY_DELAY_SECONDS })
+        } else {
+          await updateTrackOdesli(env.plevoid_db, trackId, JSON.stringify({ _notFound: true }))
+          msg.ack()
+        }
+      }
       await new Promise(r => setTimeout(r, 6000))
       try {
         // maxWaitCycles: 1 — a second consecutive 429 would push past the execution timeout
         const odesli = await fetchOdesli(url, env.ODESLI_API_KEY, { waitOnRateLimit: true, maxWaitCycles: 1 })
-        await updateTrackOdesli(env.plevoid_db, trackId, JSON.stringify(odesli ?? { _notFound: true }))
-        msg.ack()
+        if (odesli) {
+          await updateTrackOdesli(env.plevoid_db, trackId, JSON.stringify(odesli))
+          msg.ack()
+        } else {
+          await retryOrMarkNotFound('no match page')
+        }
       } catch (err) {
         const match = err instanceof Error && err.message.match(/^Odesli (\d+)$/)
         const status = match ? parseInt(match[1], 10) : 0
-        // 4xx (except 429) won't fix itself — mark as not found rather than looping forever
+        // 4xx (except 429): bounded retries, then mark as not found rather than looping forever
         if (status >= 400 && status < 500 && status !== 429) {
-          await updateTrackOdesli(env.plevoid_db, trackId, JSON.stringify({ _notFound: true }))
-          msg.ack()
+          await retryOrMarkNotFound(`HTTP ${status}`)
         } else {
+          console.warn(`song.link failed (${err}), attempt ${msg.attempts}: ${url}`)
           msg.retry()
         }
       }

@@ -101,7 +101,7 @@ Queue consumer (max_batch_size=1, max_concurrency=1, 6s pre-call sleep)
   → skip tracks already resolved or deleted
   → call Odesli API (~7s per message, ≤9 req/min)
   → on 429: sleep Retry-After then retry once; if still 429 → msg.retry()
-  → on non-retryable 4xx: write {_notFound:true} and ack
+  → on other 4xx or no match: retry after 10 min; on the 3rd failed attempt write {_notFound:true} and ack
   → UPDATE tracks SET odesli_data = ?   -- or {_notFound:true} on 404/4xx
 
 Frontend polls GET /api/playlists/:id every 5s (30s when more than 20 tracks are waiting)
