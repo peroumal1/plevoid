@@ -70,16 +70,20 @@ app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw))
 export default {
   fetch: app.fetch.bind(app),
 
-  async scheduled(_event: ScheduledEvent, env: Bindings): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Bindings): Promise<void> {
     const now = Math.floor(Date.now() / 1000)
 
     const cutoff = now - RETENTION_SECONDS
     const deleted = await deleteOldPlaylists(env.plevoid_db, cutoff)
     console.log(`Retention: deleted ${deleted} playlists older than 90 days`)
 
+    // Recovery runs every 2 hours only: rate-limited tracks wait in the queue for their next
+    // attempt, and re-enqueuing them every 10 minutes would pile up duplicates.
+    const at = new Date(event.scheduledTime)
+    if (at.getUTCHours() % 2 !== 0 || at.getUTCMinutes() >= 10) return
+
     // Re-enqueue tracks still unresolved (NULL or _preview stub) after STUCK_AFTER_SECONDS:
-    // the queue message was probably lost. Capped at 100 per run, roughly what the consumer
-    // drains in 10 minutes. Random order so permanently failing tracks can't starve others.
+    // the queue message was probably lost. Capped at 100 per run. Random order so permanently failing tracks can't starve others.
     const stuckCutoff = now - STUCK_AFTER_SECONDS
     const { results: stuck } = await env.plevoid_db
       .prepare(

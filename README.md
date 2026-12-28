@@ -123,7 +123,7 @@ GET  /api/playlists/:id/export.csv        -- public
 
 Cron (every 10 min):
   → delete playlists inactive for 90+ days
-  → re-enqueue up to 100 unresolved tracks older than 90 minutes (lost queue messages)
+  → every 2 hours: re-enqueue up to 100 unresolved tracks older than 90 minutes (lost queue messages)
 ```
 
 Each playlist has a public `id` (UUID v4) and a secret `edit_token` (UUID v4). The token is returned once at creation, stored in `localStorage` and the URL hash (`#token=...`), and is never returned by the public read endpoint.

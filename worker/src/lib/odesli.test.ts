@@ -48,15 +48,29 @@ describe('fetchOdesli', () => {
     expect(result).toBeNull()
   })
 
-  it('falls back to the direct page when the lookup of a Spotify track finds nothing', async () => {
-    const page = (html: string) => ({ ok: true, status: 200, headers: new Headers(), text: async () => html })
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(page(makeNotFoundHtml()))
-      .mockResolvedValueOnce(page(makePageHtml({ entityUniqueId: 'spotify|song|abc123', pageUrl: 'https://song.link/s/abc123' })))
+  it.each([
+    ['https://open.spotify.com/track/abc123', 'https://song.link/s/abc123'],
+    ['https://www.deezer.com/track/1', 'https://song.link/https://www.deezer.com/track/1'],
+  ])('requests %s as %s', async (url, endpoint) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), text: async () => makeNotFoundHtml() })
     vi.stubGlobal('fetch', fetchMock)
-    const result = await fetchOdesli('https://open.spotify.com/track/abc123')
-    expect(result?.entityUniqueId).toBe('spotify|song|abc123')
-    expect(fetchMock.mock.calls[1][0]).toBe('https://song.link/s/abc123')
+    await fetchOdesli(url)
+    expect(fetchMock.mock.calls[0][0]).toBe(endpoint)
+  })
+
+  it('waits 65s and retries when a 429 is embedded in an HTTP 200 page', async () => {
+    vi.useFakeTimers()
+    const page = (props: object) => ({ ok: true, status: 200, headers: new Headers(), text: async () => `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ page: '/[...pages]', props: { pageProps: props } })}</script>` })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(page({ error: { statusCode: 429 }, pageData: { facebookPixelId: null } }))
+      .mockResolvedValueOnce(page({ pageData: { entityUniqueId: 'x', pageUrl: 'u' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const promise = fetchOdesli('https://open.spotify.com/track/abc123', undefined, { waitOnRateLimit: true, maxWaitCycles: 1 })
+    await vi.advanceTimersByTimeAsync(64_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await promise)?.entityUniqueId).toBe('x')
+    vi.useRealTimers()
   })
 
   it('throws the status embedded in an HTTP 200 error page', async () => {

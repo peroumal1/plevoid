@@ -175,14 +175,20 @@ describe("cron recovery", () => {
     const sent: any[] = []
     const queue = { sendBatch: vi.fn(async (msgs: any[]) => { sent.push(...msgs) }) }
 
-    await worker.scheduled({} as any, { ...(env as any), ODESLI_QUEUE: queue })
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 0, 1, 2, 0) } as any, { ...(env as any), ODESLI_QUEUE: queue })
     expect(sent).toHaveLength(0) // 1h old: may still be in flight
 
     const { playlist_id } = await db.prepare('SELECT playlist_id FROM tracks WHERE id = ?').bind(fresh).first()
     await db.prepare("INSERT INTO tracks (id, playlist_id, url_original, added_at) SELECT 'stuck-' || key, ?, 'https://youtu.be/x', ? FROM json_each(?)")
       .bind(playlist_id, now - 2 * 60 * 60, JSON.stringify(Array(150).fill(0))).run()
-    await worker.scheduled({} as any, { ...(env as any), ODESLI_QUEUE: queue })
+    await worker.scheduled({ scheduledTime: Date.UTC(2026, 0, 1, 2, 0) } as any, { ...(env as any), ODESLI_QUEUE: queue })
     expect(sent).toHaveLength(100)
     expect(sent.every(m => m.body.trackId.startsWith('stuck-'))).toBe(true)
+
+    sent.length = 0
+    for (const [h, m] of [[2, 10], [3, 0]]) {
+      await worker.scheduled({ scheduledTime: Date.UTC(2026, 0, 1, h, m) } as any, { ...(env as any), ODESLI_QUEUE: queue })
+    }
+    expect(sent).toHaveLength(0) // recovery only runs every 2 hours
   })
 })
