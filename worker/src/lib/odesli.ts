@@ -48,9 +48,23 @@ export async function fetchOdesli(
   const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
   if (!match) throw new Error('Could not parse song.link page')
 
-  const next = JSON.parse(match[1]) as { page?: string; props?: { pageProps?: { pageData?: SongLinkPageData } } }
+  const next = JSON.parse(match[1]) as { page?: string; props?: { pageProps?: { pageData?: SongLinkPageData; error?: { statusCode?: number } } } }
+  // song.link can answer HTTP 200 with its real error inside the page: not the same as no match
+  const error = next.props?.pageProps?.error
+  if (error) throw new Error(`Odesli ${error.statusCode ?? 'page error'}`)
+
   const pageData = next.props?.pageProps?.pageData
-  if (!pageData) return null // song.link's own /not-found page — no match for this URL
+  if (!pageData?.entityUniqueId) {
+    if (next.page === '/not-found') {
+      // song.link's URL lookup sometimes wrongly redirects here (seen in production on
+      // 2026-12-28). Spotify tracks have a direct page that skips the lookup: try it once.
+      const spotifyId = url.match(/^https:\/\/open\.spotify\.com\/track\/(\w+)/)?.[1]
+      if (!spotifyId) return null
+      console.warn(`song.link lookup found nothing, trying direct page: ${url}`)
+      return fetchOdesli(`s/${spotifyId}`, _apiKey, { waitOnRateLimit, maxWaitCycles })
+    }
+    throw new Error(`song.link page without data (${next.page})`)
+  }
 
   const linksByPlatform: Record<string, { url: string }> = {}
   for (const section of pageData.sections ?? []) {

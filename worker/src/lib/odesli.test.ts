@@ -44,8 +44,25 @@ describe('fetchOdesli', () => {
 
   it('returns null when song.link serves its not-found page', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), text: async () => makeNotFoundHtml() }))
-    const result = await fetchOdesli('https://open.spotify.com/track/doesnotexist')
+    const result = await fetchOdesli('https://www.deezer.com/track/1')
     expect(result).toBeNull()
+  })
+
+  it('falls back to the direct page when the lookup of a Spotify track finds nothing', async () => {
+    const page = (html: string) => ({ ok: true, status: 200, headers: new Headers(), text: async () => html })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(page(makeNotFoundHtml()))
+      .mockResolvedValueOnce(page(makePageHtml({ entityUniqueId: 'spotify|song|abc123', pageUrl: 'https://song.link/s/abc123' })))
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchOdesli('https://open.spotify.com/track/abc123')
+    expect(result?.entityUniqueId).toBe('spotify|song|abc123')
+    expect(fetchMock.mock.calls[1][0]).toBe('https://song.link/s/abc123')
+  })
+
+  it('throws the status embedded in an HTTP 200 error page', async () => {
+    const html = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ page: '/[...pages]', props: { pageProps: { error: { statusCode: 400 }, pageData: { facebookPixelId: null } } } })}</script>`
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers(), text: async () => html }))
+    await expect(fetchOdesli('https://www.deezer.com/track/1')).rejects.toThrow('Odesli 400')
   })
 
   it('throws on non-ok responses', async () => {
