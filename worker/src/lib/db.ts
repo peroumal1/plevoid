@@ -134,6 +134,14 @@ export async function needsResolution(db: D1Database, id: string): Promise<boole
   return row !== null
 }
 
+export async function getTrackUrls(db: D1Database, playlist_id: string): Promise<string[]> {
+  const { results } = await db
+    .prepare('SELECT url_original FROM tracks WHERE playlist_id = ?')
+    .bind(playlist_id)
+    .all<{ url_original: string }>()
+  return results.map(r => r.url_original)
+}
+
 export async function getTrackIds(db: D1Database, playlist_id: string): Promise<string[]> {
   const { results } = await db
     .prepare('SELECT id FROM tracks WHERE playlist_id = ?')

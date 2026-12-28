@@ -27,25 +27,24 @@ async function runImport(
   if (!playlistId) return c.json({ error: `invalid ${errorLabel} playlist URL` }, 400)
 
   const count = await getTrackCount(c.env.plevoid_db, check.playlist.id)
-  const slots = PLAYLIST_LIMIT - count
-  if (slots <= 0) return c.json({ error: PLAYLIST_LIMIT_ERROR }, 400)
+  if (count >= PLAYLIST_LIMIT) return c.json({ error: PLAYLIST_LIMIT_ERROR }, 400)
 
   let urls: string[]
   let total: number
   let maybeTruncated: boolean
   try {
-    const result = await fetchTracks(playlistId, slots)
+    const result = await fetchTracks(playlistId, PLAYLIST_LIMIT)
     urls = result.urls
-    // Source playlist may be larger than what was fetched (only free slots are requested)
+    // Source playlist may be larger than what was fetched (PLAYLIST_LIMIT at most)
     total = result.total ?? urls.length
     maybeTruncated = result.maybeTruncated ?? false
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : `${errorLabel} error` }, 502)
   }
 
-  const imported = await addTracks(c.env.plevoid_db, c.env.ODESLI_QUEUE, check.playlist.id, urls)
+  const { imported, duplicates } = await addTracks(c.env.plevoid_db, c.env.ODESLI_QUEUE, check.playlist.id, urls)
 
-  return c.json({ imported, skipped: Math.max(0, total - imported), maybe_truncated: maybeTruncated }, 201)
+  return c.json({ imported, skipped: Math.max(0, total - imported - duplicates), duplicates, maybe_truncated: maybeTruncated }, 201)
 }
 
 importRoutes.post('/:id/import/spotify', async (c) => {
@@ -95,8 +94,8 @@ importRoutes.post('/:id/import/urls', async (c) => {
     .filter((u): u is string => u !== undefined && u.length <= URL_MAX_LENGTH)
   if (!valid.length) return c.json({ error: 'no valid track URLs' }, 400)
 
-  const imported = await addTracks(c.env.plevoid_db, c.env.ODESLI_QUEUE, check.playlist.id, valid)
-  if (!imported) return c.json({ error: PLAYLIST_LIMIT_ERROR }, 400)
+  const { imported, duplicates } = await addTracks(c.env.plevoid_db, c.env.ODESLI_QUEUE, check.playlist.id, valid)
+  if (!imported && duplicates < valid.length) return c.json({ error: PLAYLIST_LIMIT_ERROR }, 400)
 
-  return c.json({ imported, skipped: valid.length - imported, invalid: body.urls.length - valid.length }, 201)
+  return c.json({ imported, skipped: valid.length - imported - duplicates, duplicates, invalid: body.urls.length - valid.length }, 201)
 })

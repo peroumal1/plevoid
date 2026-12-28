@@ -95,6 +95,8 @@ POST /api/playlists/:id/import/{spotify,deezer,youtube}
 POST /api/playlists/:id/import/urls
   → validate pasted track URLs, batch-insert, enqueue each
 
+All imports skip track URLs already in the playlist (exact URL match)
+
 Queue consumer (max_batch_size=1, max_concurrency=1, 6s pre-call sleep)
   → skip tracks already resolved or deleted
   → call Odesli API (~7s per message, ≤9 req/min)

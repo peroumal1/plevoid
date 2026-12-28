@@ -1,5 +1,5 @@
 import { PLAYLIST_LIMIT, type QueueMessage } from '../types'
-import { insertTrack, insertTracks } from './db'
+import { getTrackUrls, insertTrack, insertTracks } from './db'
 import { fetchOdesli, type OdesliData } from './odesli'
 
 type SearchMetadata = { title?: string; artist?: string; artwork?: string }
@@ -58,16 +58,23 @@ export async function enqueueTracks(queue: Queue<QueueMessage>, messages: QueueM
   }
 }
 
-/** Returns how many tracks were added; fewer than given when the playlist limit is reached. */
+/**
+ * Adds tracks in order, ignoring URLs already in the playlist or repeated in `urls`.
+ * imported + duplicates is less than urls.length when the playlist limit is reached.
+ */
 export async function addTracks(
   db: D1Database,
   queue: Queue<QueueMessage>,
   playlistId: string,
   urls: string[]
-): Promise<number> {
-  if (!urls.length) return 0
-  const tracks = urls.map(url => ({ id: crypto.randomUUID(), url }))
-  const inserted = await insertTracks(db, playlistId, tracks, PLAYLIST_LIMIT)
-  await enqueueTracks(queue, tracks.slice(0, inserted).map(t => ({ trackId: t.id, url: t.url })))
-  return inserted
+): Promise<{ imported: number; duplicates: number }> {
+  const existing = new Set(await getTrackUrls(db, playlistId))
+  const fresh = [...new Set(urls)].filter(url => !existing.has(url))
+  const duplicates = urls.length - fresh.length
+  if (!fresh.length) return { imported: 0, duplicates }
+
+  const tracks = fresh.map(url => ({ id: crypto.randomUUID(), url }))
+  const imported = await insertTracks(db, playlistId, tracks, PLAYLIST_LIMIT)
+  await enqueueTracks(queue, tracks.slice(0, imported).map(t => ({ trackId: t.id, url: t.url })))
+  return { imported, duplicates }
 }

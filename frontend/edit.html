@@ -675,7 +675,8 @@
         }
 
         const notes = []
-        if (data.skipped > 0) notes.push(`${data.skipped} skipped: ${tracks.length >= PLAYLIST_LIMIT ? 'playlist full' : 'unavailable'}`)
+        if (data.duplicates > 0) notes.push(`${data.duplicates} duplicate${data.duplicates !== 1 ? 's' : ''} ignored`)
+        if (data.skipped > 0) notes.push(`${data.skipped} skipped: ${tracks.length >= PLAYLIST_LIMIT ? 'playlist full' : 'not available from the source'}`)
         if (data.invalid > 0) notes.push(`${data.invalid} invalid URL${data.invalid !== 1 ? 's' : ''} ignored`)
         if (data.maybe_truncated) notes.push('Spotify only shares the first 100 tracks, some may be missing')
         setGlobalNotice(`Imported ${data.imported} track${data.imported !== 1 ? 's' : ''}${notes.length ? ` (${notes.join('; ')})` : ''}`)
