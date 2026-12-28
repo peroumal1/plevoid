@@ -59,9 +59,15 @@ function makeBatch(trackId: string, url: string) {
 }
 
 async function runConsumer(batch: ReturnType<typeof makeBatch>['batch']) {
+  const realSetTimeout = setTimeout
   vi.useFakeTimers()
-  const p = worker.queue(batch as any, env as any)
-  await vi.runAllTimersAsync()
+  let done = false
+  const p = worker.queue(batch as any, env as any).finally(() => { done = true })
+  // The consumer does real D1 I/O before its first sleep: keep flushing until it settles
+  while (!done) {
+    await vi.runAllTimersAsync()
+    await new Promise(r => realSetTimeout(r, 1))
+  }
   await p
 }
 
@@ -129,6 +135,21 @@ describe("queue consumer", () => {
     expect((await getOdesliData(trackId)).entityUniqueId).toBe('spotify_song:test')
   })
 
+  it.each(['resolved', 'deleted'])("acks without calling song.link when the track is already %s", async (state) => {
+    const trackId = await insertTrack()
+    const db = (env as any).plevoid_db
+    if (state === 'resolved') await db.prepare("UPDATE tracks SET odesli_data = '{\"entityUniqueId\":\"x\"}' WHERE id = ?").bind(trackId).run()
+    else await db.prepare('DELETE FROM tracks WHERE id = ?').bind(trackId).run()
+    const { batch, ack } = makeBatch(trackId, 'https://open.spotify.com/track/test')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await runConsumer(batch)
+
+    expect(ack).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it("calls retry (not ack) when 429 persists after maxWaitCycles", async () => {
     const trackId = await insertTrack()
     const { batch, ack, retry } = makeBatch(trackId, 'https://open.spotify.com/track/test')
@@ -141,5 +162,27 @@ describe("queue consumer", () => {
     expect(retry).toHaveBeenCalledOnce()
     expect(ack).not.toHaveBeenCalled()
     expect(await getOdesliData(trackId)).toBeNull()
+  })
+})
+
+describe("cron recovery", () => {
+  it("re-enqueues only tracks past the stuck threshold, at most 100 per run", async () => {
+    const db = (env as any).plevoid_db
+    await db.prepare('DELETE FROM tracks').run()
+    const now = Math.floor(Date.now() / 1000)
+    const fresh = await insertTrack()
+    await db.prepare('UPDATE tracks SET added_at = ? WHERE id = ?').bind(now - 60 * 60, fresh).run()
+    const sent: any[] = []
+    const queue = { sendBatch: vi.fn(async (msgs: any[]) => { sent.push(...msgs) }) }
+
+    await worker.scheduled({} as any, { ...(env as any), ODESLI_QUEUE: queue })
+    expect(sent).toHaveLength(0) // 1h old: may still be in flight
+
+    const { playlist_id } = await db.prepare('SELECT playlist_id FROM tracks WHERE id = ?').bind(fresh).first()
+    await db.prepare("INSERT INTO tracks (id, playlist_id, url_original, added_at) SELECT 'stuck-' || key, ?, 'https://youtu.be/x', ? FROM json_each(?)")
+      .bind(playlist_id, now - 2 * 60 * 60, JSON.stringify(Array(150).fill(0))).run()
+    await worker.scheduled({} as any, { ...(env as any), ODESLI_QUEUE: queue })
+    expect(sent).toHaveLength(100)
+    expect(sent.every(m => m.body.trackId.startsWith('stuck-'))).toBe(true)
   })
 })

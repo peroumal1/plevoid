@@ -34,9 +34,10 @@ type DeezerTracksResponse = {
 }
 
 export async function fetchDeezerPlaylistTracks(
-  playlistId: string
+  playlistId: string,
+  max: number
 ): Promise<{ urls: string[]; total: number }> {
-  const res = await fetch(`https://api.deezer.com/playlist/${playlistId}/tracks?limit=100`)
+  const res = await fetch(`https://api.deezer.com/playlist/${playlistId}/tracks?limit=${max}`)
   if (res.status === 404) throw new Error('Deezer playlist not found or is private')
   if (!res.ok) throw new Error(`Deezer API error (${res.status})`)
 

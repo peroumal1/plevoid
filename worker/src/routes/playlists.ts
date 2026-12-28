@@ -60,15 +60,14 @@ playlistRoutes.get('/:id', async (c) => {
 
   await updateLastAccessed(c.env.plevoid_db, playlist.id)
   const tracks = await getTracks(c.env.plevoid_db, playlist.id)
-  return c.json({
-    ...playlist,
-    tracks: tracks.map((t) => ({
-      id: t.id,
-      url_original: t.url_original,
-      odesli_data: t.odesli_data ? JSON.parse(t.odesli_data) : null,
-      added_at: t.added_at,
-    })),
+  // odesli_data is already JSON: splice it in as is rather than parse and re-serialise up
+  // to 500 blobs per request (free plan allows 10ms CPU)
+  const tracksJson = tracks.map((t) => {
+    const { id, url_original, added_at } = t
+    return `${JSON.stringify({ id, url_original, added_at }).slice(0, -1)},"odesli_data":${t.odesli_data || 'null'}}`
   })
+  const body = `${JSON.stringify(playlist).slice(0, -1)},"tracks":[${tracksJson.join(',')}]}`
+  return c.body(body, 200, { 'Content-Type': 'application/json' })
 })
 
 playlistRoutes.patch('/:id', async (c) => {

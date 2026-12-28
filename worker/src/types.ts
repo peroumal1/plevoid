@@ -1,4 +1,4 @@
-export const PLAYLIST_LIMIT = 50
+export const PLAYLIST_LIMIT = 500
 export const PLAYLIST_LIMIT_ERROR = `playlist limit reached (${PLAYLIST_LIMIT} tracks maximum)`
 
 export const TITLE_MAX_LENGTH = 200
@@ -6,6 +6,10 @@ export const TITLE_LENGTH_ERROR = `title too long (${TITLE_MAX_LENGTH} character
 
 // Playlists expire 90 days after last access (or creation if never accessed)
 export const RETENTION_SECONDS = 90 * 24 * 60 * 60
+
+// A full import takes ~1h to drain (~7s per track). The cron must not treat tracks as
+// lost before that, or it duplicates messages still in flight.
+export const STUCK_AFTER_SECONDS = 90 * 60
 
 export type QueueMessage = {
   trackId: string

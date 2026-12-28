@@ -41,6 +41,12 @@ describe('fetchSpotifyEmbedTracks', () => {
     ])
   })
 
+  it.each([[99, false], [100, true]])('with %i tracks, maybeTruncated is %s', async (n, expected) => {
+    const html = makeEmbedHtml(Array.from({ length: n }, (_, i) => ({ uri: `spotify:track:t${i}` })))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, status: 200, text: async () => html }))
+    expect((await fetchSpotifyEmbedTracks('playlist-id')).maybeTruncated).toBe(expected)
+  })
+
   it('throws on 404', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: false, status: 404 }))
     await expect(fetchSpotifyEmbedTracks('private-playlist'))

@@ -13,7 +13,12 @@ type EmbedData = {
   props: { pageProps: { state: { data: { entity: { trackList: Array<{ uri: string }> } } } } }
 }
 
-export async function fetchSpotifyEmbedTracks(playlistId: string): Promise<{ urls: string[] }> {
+// The embed page never lists more than this, and does not say how many tracks were left out
+const EMBED_TRACK_CAP = 100
+
+export async function fetchSpotifyEmbedTracks(
+  playlistId: string
+): Promise<{ urls: string[]; maybeTruncated: boolean }> {
   const res = await fetch(`https://open.spotify.com/embed/playlist/${playlistId}`)
   if (res.status === 404) throw new Error('Spotify playlist not found or private')
   if (!res.ok) throw new Error(`Spotify embed error (${res.status})`)
@@ -32,6 +37,6 @@ export async function fetchSpotifyEmbedTracks(playlistId: string): Promise<{ url
     })
     .filter((url): url is string => url !== null)
 
-  return { urls }
+  return { urls, maybeTruncated: trackList.length >= EMBED_TRACK_CAP }
 }
 

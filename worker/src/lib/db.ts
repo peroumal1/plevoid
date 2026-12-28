@@ -100,6 +100,40 @@ export async function insertTrack(
   return result.meta.changes > 0
 }
 
+/**
+ * Appends tracks in order, stopping at `limit` tracks in the playlist.
+ * Single statement: atomic limit check, and one D1 query regardless of track count.
+ * Returns how many were inserted (always the first N of `tracks`).
+ */
+export async function insertTracks(
+  db: D1Database,
+  playlist_id: string,
+  tracks: Array<{ id: string; url: string }>,
+  limit: number
+): Promise<number> {
+  const { results } = await db
+    .prepare(
+      `INSERT INTO tracks (id, playlist_id, url_original, odesli_data, added_at, position)
+       SELECT json_extract(j.value, '$.id'), ?1, json_extract(j.value, '$.url'), NULL, ?2,
+         (SELECT COALESCE(MAX(position), 0) FROM tracks WHERE playlist_id = ?1) + j.key + 1
+       FROM json_each(?3) AS j
+       WHERE j.key < ?4 - (SELECT COUNT(*) FROM tracks WHERE playlist_id = ?1)
+       RETURNING id`
+    )
+    .bind(playlist_id, Math.floor(Date.now() / 1000), JSON.stringify(tracks), limit)
+    .all<{ id: string }>()
+  return results.length
+}
+
+/** False when the track was deleted or already has final Odesli data. */
+export async function needsResolution(db: D1Database, id: string): Promise<boolean> {
+  const row = await db
+    .prepare("SELECT 1 FROM tracks WHERE id = ? AND (odesli_data IS NULL OR json_extract(odesli_data, '$._preview') = 1)")
+    .bind(id)
+    .first()
+  return row !== null
+}
+
 export async function getTrackIds(db: D1Database, playlist_id: string): Promise<string[]> {
   const { results } = await db
     .prepare('SELECT id FROM tracks WHERE playlist_id = ?')
@@ -110,11 +144,13 @@ export async function getTrackIds(db: D1Database, playlist_id: string): Promise<
 
 export async function reorderTracks(db: D1Database, playlist_id: string, order: string[]): Promise<void> {
   if (!order.length) return
-  const stmts = order.map((trackId, i) =>
-    db.prepare('UPDATE tracks SET position = ? WHERE id = ? AND playlist_id = ?')
-      .bind(i + 1, trackId, playlist_id)
-  )
-  await db.batch(stmts)
+  // Only rows whose position changed are written: moving one track costs 2 writes, not 500
+  await db
+    .prepare(
+      'UPDATE tracks SET position = o.key + 1 FROM json_each(?) AS o WHERE tracks.id = o.value AND tracks.playlist_id = ? AND tracks.position IS NOT o.key + 1'
+    )
+    .bind(JSON.stringify(order), playlist_id)
+    .run()
 }
 
 export async function updateTrackOdesli(

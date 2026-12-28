@@ -1,4 +1,6 @@
 type YouTubePlaylistItemsResponse = {
+  nextPageToken?: string
+  pageInfo?: { totalResults: number }
   items: Array<{
     snippet: {
       resourceId: {
@@ -24,27 +26,37 @@ export function extractYouTubePlaylistId(url: string): string | null {
 
 export async function fetchYouTubePlaylistTracks(
   playlistId: string,
-  apiKey: string
-): Promise<{ urls: string[] }> {
-  const qs = new URLSearchParams({
-    part: 'snippet',
-    playlistId,
-    maxResults: '50',
-    key: apiKey,
-  })
-  const res = await fetch(
-    `https://www.googleapis.com/youtube/v3/playlistItems?${qs}`,
-    { headers: { Referer: 'https://plevoid.xyz' } }
-  )
-  if (res.status === 404) throw new Error('YouTube playlist not found or private')
-  if (res.status === 403) throw new Error('YouTube playlist not accessible')
-  if (!res.ok) throw new Error(`YouTube API error (${res.status})`)
+  apiKey: string,
+  max: number
+): Promise<{ urls: string[]; total?: number }> {
+  const urls: string[] = []
+  let total: number | undefined
+  let pageToken: string | undefined
 
-  const data = await res.json() as YouTubePlaylistItemsResponse
-  const urls = data.items
-    .map(item => item.snippet?.resourceId?.videoId)
-    .filter((id): id is string => Boolean(id))
-    .map(id => `https://www.youtube.com/watch?v=${id}`)
+  do {
+    const qs = new URLSearchParams({
+      part: 'snippet',
+      playlistId,
+      maxResults: '50', // API maximum per page
+      key: apiKey,
+      ...(pageToken ? { pageToken } : {}),
+    })
+    const res = await fetch(
+      `https://www.googleapis.com/youtube/v3/playlistItems?${qs}`,
+      { headers: { Referer: 'https://plevoid.xyz' } }
+    )
+    if (res.status === 404) throw new Error('YouTube playlist not found or private')
+    if (res.status === 403) throw new Error('YouTube playlist not accessible')
+    if (!res.ok) throw new Error(`YouTube API error (${res.status})`)
 
-  return { urls }
+    const data = await res.json() as YouTubePlaylistItemsResponse
+    for (const item of data.items) {
+      const id = item.snippet?.resourceId?.videoId
+      if (id) urls.push(`https://www.youtube.com/watch?v=${id}`)
+    }
+    total = data.pageInfo?.totalResults
+    pageToken = data.nextPageToken
+  } while (pageToken && urls.length < max)
+
+  return { urls: urls.slice(0, max), total }
 }

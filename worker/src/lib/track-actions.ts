@@ -1,5 +1,5 @@
 import { PLAYLIST_LIMIT, type QueueMessage } from '../types'
-import { insertTrack } from './db'
+import { insertTrack, insertTracks } from './db'
 import { fetchOdesli, type OdesliData } from './odesli'
 
 type SearchMetadata = { title?: string; artist?: string; artwork?: string }
@@ -50,31 +50,24 @@ export async function addTrack(
   return { id: trackId, url_original: url, odesli_data: odesliData }
 }
 
+const QUEUE_BATCH_MAX = 100 // Cloudflare Queues limit per sendBatch call
+
+export async function enqueueTracks(queue: Queue<QueueMessage>, messages: QueueMessage[]): Promise<void> {
+  for (let i = 0; i < messages.length; i += QUEUE_BATCH_MAX) {
+    await queue.sendBatch(messages.slice(i, i + QUEUE_BATCH_MAX).map(body => ({ body })))
+  }
+}
+
+/** Returns how many tracks were added; fewer than given when the playlist limit is reached. */
 export async function addTracks(
   db: D1Database,
   queue: Queue<QueueMessage>,
   playlistId: string,
   urls: string[]
-): Promise<void> {
-  if (!urls.length) return
-
-  const { maxPos } = await db
-    .prepare('SELECT COALESCE(MAX(position), 0) as maxPos FROM tracks WHERE playlist_id = ?')
-    .bind(playlistId)
-    .first<{ maxPos: number }>() ?? { maxPos: 0 }
-
-  const now = Math.floor(Date.now() / 1000)
-  const ids = urls.map(() => crypto.randomUUID())
-
-  await db.batch(
-    urls.map((url, i) =>
-      db
-        .prepare(
-          'INSERT INTO tracks (id, playlist_id, url_original, odesli_data, added_at, position) VALUES (?, ?, ?, NULL, ?, ?)'
-        )
-        .bind(ids[i], playlistId, url, now, maxPos + i + 1)
-    )
-  )
-
-  await Promise.all(urls.map((url, i) => queue.send({ trackId: ids[i], url })))
+): Promise<number> {
+  if (!urls.length) return 0
+  const tracks = urls.map(url => ({ id: crypto.randomUUID(), url }))
+  const inserted = await insertTracks(db, playlistId, tracks, PLAYLIST_LIMIT)
+  await enqueueTracks(queue, tracks.slice(0, inserted).map(t => ({ trackId: t.id, url: t.url })))
+  return inserted
 }

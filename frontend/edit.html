@@ -142,7 +142,7 @@
   <div id="global-notice"></div>
   <div id="tracks"></div>
   <p class="retention-notice">
-    Playlists are limited to 50 tracks and deleted after 90 days of inactivity. &nbsp;·&nbsp;
+    Playlists are limited to 500 tracks and deleted after 90 days of inactivity. &nbsp;·&nbsp;
     Music links via <a href="https://song.link" target="_blank" rel="noopener" style="color:#bbb">Songlink</a>
     <br><span id="ver" style="display:inline-block;margin-top:0.4rem"></span>
     <a href="https://github.com/peroumal1/plevoid" target="_blank" rel="noopener" style="color:#bbb;text-decoration:none;margin-left:0.75rem"><i class="fa-brands fa-github"></i> GitHub</a>
@@ -173,6 +173,7 @@
       document.getElementById('add-form').hidden = true
     }
 
+    const PLAYLIST_LIMIT = 500 // keep in sync with worker/src/types.ts
     let tracks = []
     let currentTitle = ''
 
@@ -198,16 +199,19 @@
 
     // --- Odesli polling ---
     // Tracks saved to D1 without odesli_data while the queue resolves them.
-    // Poll every 5s until all are enriched or we give up.
+    // Poll until all are enriched or we give up.
     let pollTimer = null
-    let safetyTimer = null
+    let pollDeadline = 0
+
+    function isUnresolved(t) {
+      return !t.pending && !t.error && (t.odesli_data === null || t.odesli_data?._preview)
+    }
 
     function needsOdesli() {
-      return tracks.some(t => !t.pending && !t.error && (t.odesli_data === null || t.odesli_data?._preview))
+      return tracks.some(isUnresolved)
     }
 
     async function pollOdesli() {
-      if (!needsOdesli()) { stopPolling(); return }
       try {
         const res = await fetch(`/api/playlists/${id}`)
         if (!res.ok) return
@@ -219,24 +223,24 @@
           if (idx !== -1) { tracks[idx] = fresh; changed = true }
         }
         if (changed) renderTracks()
-        if (!needsOdesli()) stopPolling()
       } catch { /* ignore transient errors, keep polling */ }
     }
 
-    function startPolling() {
-      // Always reset the safety window — imports extend the deadline.
-      // Worst case: 50 tracks × 6s/call across 5 serial batches ≈ 6 min.
-      clearTimeout(safetyTimer)
-      safetyTimer = setTimeout(stopPolling, 10 * 60 * 1000)
-      if (pollTimer) return
-      pollTimer = setInterval(pollOdesli, 5000)
+    function schedulePoll() {
+      // Each poll downloads the whole playlist, and the queue resolves about one track
+      // per 7s: slow down when many are waiting.
+      const waiting = tracks.filter(isUnresolved).length
+      clearTimeout(pollTimer)
+      pollTimer = setTimeout(async () => {
+        await pollOdesli()
+        if (needsOdesli() && Date.now() < pollDeadline) schedulePoll()
+      }, waiting > 20 ? 30000 : 5000)
     }
 
-    function stopPolling() {
-      clearInterval(pollTimer)
-      clearTimeout(safetyTimer)
-      pollTimer = null
-      safetyTimer = null
+    function startPolling() {
+      // Always reset the deadline: imports extend it. 500 tracks take ~1h to resolve.
+      pollDeadline = Date.now() + 90 * 60 * 1000
+      schedulePoll()
     }
 
     async function load() {
@@ -649,77 +653,36 @@
       btn.disabled = true
       setGlobalError('')
 
-      if (analysis.type === 'spotify' || analysis.type === 'deezer' || analysis.type === 'youtube') {
-        btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Importing…'
-        const labels = {
-          spotify: '<i class="fa-brands fa-spotify"></i> Import from Spotify',
-          deezer:  '<i class="fa-brands fa-deezer"></i> Import from Deezer',
-          youtube: '<i class="fa-brands fa-youtube"></i> Import from YouTube',
-        }
-        try {
-          const res = await fetch(`/api/playlists/${id}/import/${analysis.type}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Edit-Token': token },
-            body: JSON.stringify({ playlist_url: analysis.url }),
-          })
-          const data = await res.json()
-          if (!res.ok) throw new Error(data.error || 'Import failed')
-
-          closeImport()
-          const msg = data.skipped > 0
-            ? `Imported ${data.imported} track${data.imported !== 1 ? 's' : ''} (${data.skipped} skipped — playlist full)`
-            : `Imported ${data.imported} track${data.imported !== 1 ? 's' : ''}`
-
-          const res2 = await fetch(`/api/playlists/${id}`)
-          if (res2.ok) {
-            const fresh = await res2.json()
-            tracks = fresh.tracks
-            renderTracks()
-            if (needsOdesli()) startPolling()
-          }
-          setGlobalNotice(msg)
-        } catch (err) {
-          setGlobalError(err.message)
-          btn.disabled = false
-          btn.innerHTML = labels[analysis.type]
-        }
-      } else {
-        const urls = analysis.urls
-        const available = 50 - tracks.filter(t => !t.pending).length
-        const toAdd = urls.slice(0, available)
-        if (toAdd.length < urls.length)
-          setGlobalError(`Playlist limit: adding ${toAdd.length} of ${urls.length} URLs (50 track max)`)
-        if (!toAdd.length) { btn.disabled = false; return }
+      const submitLabel = btn.innerHTML
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Importing…'
+      try {
+        const res = await fetch(`/api/playlists/${id}/import/${analysis.type}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Edit-Token': token },
+          body: JSON.stringify(analysis.type === 'urls' ? { urls: analysis.urls } : { playlist_url: analysis.url }),
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Import failed')
 
         closeImport()
 
-        const tempIds = toAdd.map(() => `pending-${crypto.randomUUID()}`)
-        toAdd.forEach((url, i) => {
-          tracks.push({ id: tempIds[i], url_original: url, odesli_data: null, pending: true })
-        })
-        renderTracks()
-
-        const results = await Promise.all(toAdd.map((url, i) =>
-          fetch(`/api/playlists/${id}/tracks`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Edit-Token': token },
-            body: JSON.stringify({ url }),
-          })
-            .then(async res => {
-              const data = await res.json()
-              if (!res.ok) throw new Error(data.error || 'Failed to add')
-              return { tempId: tempIds[i], data }
-            })
-            .catch(err => ({ tempId: tempIds[i], error: err.message }))
-        ))
-
-        for (const r of results) {
-          const idx = tracks.findIndex(t => t.id === r.tempId)
-          if (idx === -1) continue
-          tracks[idx] = r.error ? { ...tracks[idx], pending: false, error: r.error } : r.data
+        const res2 = await fetch(`/api/playlists/${id}`)
+        if (res2.ok) {
+          const fresh = await res2.json()
+          tracks = fresh.tracks
+          renderTracks()
+          if (needsOdesli()) startPolling()
         }
-        renderTracks()
-        startPolling()
+
+        const notes = []
+        if (data.skipped > 0) notes.push(`${data.skipped} skipped: ${tracks.length >= PLAYLIST_LIMIT ? 'playlist full' : 'unavailable'}`)
+        if (data.invalid > 0) notes.push(`${data.invalid} invalid URL${data.invalid !== 1 ? 's' : ''} ignored`)
+        if (data.maybe_truncated) notes.push('Spotify only shares the first 100 tracks, some may be missing')
+        setGlobalNotice(`Imported ${data.imported} track${data.imported !== 1 ? 's' : ''}${notes.length ? ` (${notes.join('; ')})` : ''}`)
+      } catch (err) {
+        setGlobalError(err.message)
+        btn.disabled = false
+        btn.innerHTML = submitLabel
       }
     })
 

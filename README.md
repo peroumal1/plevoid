@@ -16,7 +16,7 @@ Paste any Spotify, Apple Music, YouTube, or Deezer URL — Plevoid resolves it v
 - Track reordering via up/down buttons
 - CSV export with per-platform URLs (Spotify, Apple Music, YouTube, Deezer, song.link) — compatible with Soundiiz and TuneMyMusic
 - Open Graph meta tags on playlist pages for rich link previews on Bluesky, iMessage, Slack, Discord, etc.
-- 50-track limit per playlist; playlists deleted after 90 days of inactivity
+- 500-track limit per playlist; playlists deleted after 90 days of inactivity
 - Admin interface at `/admin` — stats, playlist management, enrichment monitor
 
 ## Stack
@@ -84,21 +84,25 @@ npx wrangler d1 execute plevoid-db --remote --command="ALTER TABLE tracks ADD CO
 
 ```
 POST /api/playlists/:id/tracks
-  → validate URL, check 50-track limit
+  → validate URL, check 500-track limit
   → if metadata (search pick): store _preview stub, enqueue, return immediately
   → else: call Odesli synchronously; on error/429 fall back to queue
 
 POST /api/playlists/:id/import/{spotify,deezer,youtube}
-  → resolve playlist ID, fetch up to 50 track URLs
+  → resolve playlist ID, fetch track URLs up to the 500-track limit (Spotify exposes only the first 100)
   → batch-insert tracks, enqueue each for Odesli resolution
 
+POST /api/playlists/:id/import/urls
+  → validate pasted track URLs, batch-insert, enqueue each
+
 Queue consumer (max_batch_size=1, max_concurrency=1, 6s pre-call sleep)
+  → skip tracks already resolved or deleted
   → call Odesli API (~7s per message, ≤9 req/min)
   → on 429: sleep Retry-After then retry once; if still 429 → msg.retry()
   → on non-retryable 4xx: write {_notFound:true} and ack
   → UPDATE tracks SET odesli_data = ?   -- or {_notFound:true} on 404/4xx
 
-Frontend polls GET /api/playlists/:id every 5s
+Frontend polls GET /api/playlists/:id every 5s (30s when more than 20 tracks are waiting)
   → updates track cards when odesli_data arrives or _preview clears
 
 PATCH /api/playlists/:id/tracks/reorder   -- token-protected
@@ -117,7 +121,7 @@ GET  /api/playlists/:id/export.csv        -- public
 
 Cron (every 10 min):
   → delete playlists inactive for 90+ days
-  → re-enqueue tracks with odesli_data IS NULL older than 10 minutes (lost queue messages)
+  → re-enqueue up to 100 unresolved tracks older than 90 minutes (lost queue messages)
 ```
 
 Each playlist has a public `id` (UUID v4) and a secret `edit_token` (UUID v4). The token is returned once at creation, stored in `localStorage` and the URL hash (`#token=...`), and is never returned by the public read endpoint.

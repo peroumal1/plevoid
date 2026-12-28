@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { extractDeezerPlaylistId, resolveDeezerPlaylistId } from './deezer'
+import { extractDeezerPlaylistId, fetchDeezerPlaylistTracks, resolveDeezerPlaylistId } from './deezer'
 
 describe('extractDeezerPlaylistId', () => {
   it('extracts ID from www.deezer.com', () => {
@@ -70,5 +70,18 @@ describe('resolveDeezerPlaylistId', () => {
   it('returns null when fetch throws', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network error')))
     expect(await resolveDeezerPlaylistId('https://link.deezer.com/s/bad')).toBeNull()
+  })
+})
+
+describe('fetchDeezerPlaylistTracks', () => {
+  it('requests max tracks and returns the source total', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true, status: 200,
+      json: async () => ({ data: [{ id: 1, link: 'https://www.deezer.com/track/1' }], total: 1249 }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await fetchDeezerPlaylistTracks('42', 500)
+    expect(result).toEqual({ urls: ['https://www.deezer.com/track/1'], total: 1249 })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deezer.com/playlist/42/tracks?limit=500')
   })
 })

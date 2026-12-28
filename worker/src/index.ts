@@ -1,13 +1,14 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
-import { RETENTION_SECONDS, type Bindings, type QueueMessage } from './types'
+import { RETENTION_SECONDS, STUCK_AFTER_SECONDS, type Bindings, type QueueMessage } from './types'
 import { playlistRoutes } from './routes/playlists'
 import { trackRoutes } from './routes/tracks'
 import { importRoutes } from './routes/import'
 import { searchRoutes } from './routes/search'
 import { adminRoutes, checkAdminAuth, adminUnauthorized } from './routes/admin'
 import { fetchOdesli } from './lib/odesli'
-import { updateTrackOdesli, deleteOldPlaylists, getPlaylist, getTrackCount } from './lib/db'
+import { updateTrackOdesli, deleteOldPlaylists, getPlaylist, getTrackCount, needsResolution } from './lib/db'
+import { enqueueTracks } from './lib/track-actions'
 import pkg from '../package.json'
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -71,23 +72,25 @@ export default {
     const deleted = await deleteOldPlaylists(env.plevoid_db, cutoff)
     console.log(`Retention: deleted ${deleted} playlists older than 90 days`)
 
-    // Re-enqueue tracks still unresolved (NULL or _preview stub) after 30 minutes: the
-    // queue message was lost. 30 min leaves room for large imports plus queue retries to
-    // drain before the cron starts duplicating messages that are still in flight.
-    const stuckCutoff = now - 30 * 60
+    // Re-enqueue tracks still unresolved (NULL or _preview stub) after STUCK_AFTER_SECONDS:
+    // the queue message was probably lost. Capped at 100 per run, roughly what the consumer
+    // drains in 10 minutes. Random order so permanently failing tracks can't starve others.
+    const stuckCutoff = now - STUCK_AFTER_SECONDS
     const { results: stuck } = await env.plevoid_db
       .prepare(
-        "SELECT id, url_original FROM tracks WHERE (odesli_data IS NULL OR json_extract(odesli_data, '$._preview') = 1) AND added_at < ?"
+        "SELECT id, url_original FROM tracks WHERE (odesli_data IS NULL OR json_extract(odesli_data, '$._preview') = 1) AND added_at < ? ORDER BY RANDOM() LIMIT 100"
       )
       .bind(stuckCutoff)
       .all<{ id: string; url_original: string }>()
-    await Promise.all(stuck.map(t => env.ODESLI_QUEUE.send({ trackId: t.id, url: t.url_original })))
+    await enqueueTracks(env.ODESLI_QUEUE, stuck.map(t => ({ trackId: t.id, url: t.url_original })))
     if (stuck.length) console.log(`Recovery: re-enqueued ${stuck.length} stuck tracks`)
   },
 
   async queue(batch: MessageBatch<QueueMessage>, env: Bindings): Promise<void> {
     for (const msg of batch.messages) {
       const { trackId, url } = msg.body
+      // Deleted or already resolved (duplicate from the cron): skip without spending a 7s slot
+      if (!(await needsResolution(env.plevoid_db, trackId))) { msg.ack(); continue }
       await new Promise(r => setTimeout(r, 6000))
       try {
         // maxWaitCycles: 1 — a second consecutive 429 would push past the execution timeout

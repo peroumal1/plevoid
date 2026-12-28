@@ -53,7 +53,7 @@ describe('extractYouTubePlaylistId', () => {
 describe('fetchYouTubePlaylistTracks', () => {
   it('returns watch URLs for each video', async () => {
     mockFetch(200, playlistResponse(['dQw4w9WgXcQ', 'abc123']))
-    const { urls } = await fetchYouTubePlaylistTracks('PLabc', 'key')
+    const { urls } = await fetchYouTubePlaylistTracks('PLabc', 'key', 500)
     expect(urls).toEqual([
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
       'https://www.youtube.com/watch?v=abc123',
@@ -62,23 +62,43 @@ describe('fetchYouTubePlaylistTracks', () => {
 
   it('filters out items with no videoId (deleted/private)', async () => {
     mockFetch(200, playlistResponse(['dQw4w9WgXcQ', undefined, 'abc123']))
-    const { urls } = await fetchYouTubePlaylistTracks('PLabc', 'key')
+    const { urls } = await fetchYouTubePlaylistTracks('PLabc', 'key', 500)
     expect(urls).toHaveLength(2)
+  })
+
+  it('follows nextPageToken and stops at max', async () => {
+    const page = (n: number, next?: string) => ({
+      status: 200, ok: true,
+      json: async () => ({
+        ...playlistResponse(Array.from({ length: 50 }, (_, i) => `v${n}-${i}`)),
+        nextPageToken: next,
+        pageInfo: { totalResults: 150 },
+      }),
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(page(1, 'p2'))
+      .mockResolvedValueOnce(page(2, 'p3'))
+    vi.stubGlobal('fetch', fetchMock)
+    const { urls, total } = await fetchYouTubePlaylistTracks('PLabc', 'key', 80)
+    expect(urls).toHaveLength(80)
+    expect(total).toBe(150)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[1][0]).toContain('pageToken=p2')
   })
 
   it('throws on 404', async () => {
     mockFetch(404, {})
-    await expect(fetchYouTubePlaylistTracks('PLabc', 'key')).rejects.toThrow('not found or private')
+    await expect(fetchYouTubePlaylistTracks('PLabc', 'key', 500)).rejects.toThrow('not found or private')
   })
 
   it('throws on 403', async () => {
     mockFetch(403, {})
-    await expect(fetchYouTubePlaylistTracks('PLabc', 'key')).rejects.toThrow('not accessible')
+    await expect(fetchYouTubePlaylistTracks('PLabc', 'key', 500)).rejects.toThrow('not accessible')
   })
 
   it('throws on other non-ok status', async () => {
     mockFetch(500, {})
-    await expect(fetchYouTubePlaylistTracks('PLabc', 'key')).rejects.toThrow('YouTube API error (500)')
+    await expect(fetchYouTubePlaylistTracks('PLabc', 'key', 500)).rejects.toThrow('YouTube API error (500)')
   })
 
   it('sends Referer header for API key restriction', async () => {
@@ -87,7 +107,7 @@ describe('fetchYouTubePlaylistTracks', () => {
       json: () => Promise.resolve(playlistResponse(['abc'])),
     })
     vi.stubGlobal('fetch', fetchMock)
-    await fetchYouTubePlaylistTracks('PLabc', 'key')
+    await fetchYouTubePlaylistTracks('PLabc', 'key', 500)
     expect(fetchMock.mock.calls[0][1]?.headers?.Referer).toBe('https://plevoid.xyz')
   })
 })
